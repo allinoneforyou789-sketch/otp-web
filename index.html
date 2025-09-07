@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OTP Numbers — Demo (5sim integration)</title>
+  <style>
+    /* Clean minimal styling */
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#0ea5a4;--muted:#94a3b8;color-scheme:dark}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial;background:linear-gradient(180deg,#061021 0%, #071828 100%);color:#e6eef6}
+    .wrap{max-width:980px;margin:32px auto;padding:20px}
+    header{display:flex;align-items:center;justify-content:space-between}
+    h1{margin:0;font-size:20px}
+    .card{background:rgba(255,255,255,0.03);padding:16px;border-radius:12px;margin-top:18px;box-shadow:0 6px 20px rgba(2,6,23,0.6)}
+    label{font-size:13px;color:var(--muted);display:block;margin-top:8px}
+    select,input,button{padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit;min-width:0}
+    .flex{display:flex;gap:12px;align-items:center}
+    .controls{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+    button.primary{background:linear-gradient(90deg,var(--accent),#2dd4bf);color:#052022;border:none;padding:10px 16px;border-radius:10px}
+    .orders{margin-top:14px}
+    .order{padding:12px;border-radius:10px;background:rgba(0,0,0,0.2);display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+    .small{font-size:13px;color:var(--muted)}
+    .danger{color:#ff7b7b}
+    .success{color:#90ee90}
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+    .balance{font-weight:600}
+    .notice{background:rgba(255,255,255,0.02);padding:10px;border-radius:8px;margin-top:12px;color:var(--muted);font-size:13px}
+    @media (max-width:640px){.flex{flex-direction:column;align-items:stretch}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>OTP Numbers — Demo (5SIM)</h1>
+      <div>
+        Balance: <span id="balance" class="balance">0.00</span> $
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="small">Choose service & country</div>
+      <div class="controls">
+        <select id="serviceSelect"></select>
+        <select id="countrySelect"></select>
+        <div class="flex">
+          <div class="small">Price: </div>
+          <div style="min-width:70px;text-align:center" id="priceBox">—</div>
+        </div>
+        <button id="btnBuy" class="primary">Buy Number</button>
+      </div>
+
+      <div class="notice">
+        This demo stores a simple client-side balance (localStorage). In production: use user auth, server-side balances, logging, and a DB. Never put the 5SIM API key in client-side code.
+      </div>
+
+      <div class="orders">
+        <h3 style="margin-top:16px">Active Orders</h3>
+        <div id="ordersList"></div>
+      </div>
+    </div>
+
+    <footer>
+      <div class="small">How it works: frontend calls your Netlify Functions which call 5SIM. Each order has a 15-minute timer — after that we call cancel to mark the activation closed if no SMS arrived.</div>
+    </footer>
+  </div>
+
+<script>
+const API_ROOT = '/.netlify/functions'; // Netlify Functions prefix
+let services = {};
+let countries = {};
+let orders = []; // active orders in-memory (and saved to localStorage)
+let balance = parseFloat(localStorage.getItem('demo_balance') || '10.00'); // demo starting balance
+document.getElementById('balance').innerText = balance.toFixed(2);
+
+function saveState(){
+  localStorage.setItem('demo_orders', JSON.stringify(orders));
+  localStorage.setItem('demo_balance', balance.toFixed(2));
+}
+
+function loadState(){
+  const saved = localStorage.getItem('demo_orders');
+  if(saved) orders = JSON.parse(saved);
+}
+loadState();
+
+async function fetchOptions(){
+  try{
+    const r = await fetch(API_ROOT + '/fetchOptions');
+    const j = await r.json();
+    services = j.services || {};
+    countries = j.countries || {};
+    populateSelects();
+  }catch(e){
+    console.error('fetchOptions failed', e);
+    alert('Could not fetch services/countries from server. Check functions and NETLIFY env var.');
+  }
+}
+
+function populateSelects(){
+  const sSel = document.getElementById('serviceSelect');
+  const cSel = document.getElementById('countrySelect');
+  sSel.innerHTML = '';
+  cSel.innerHTML = '';
+  // services is expected to be an object mapping service code -> display name
+  Object.keys(services).sort().forEach(k=>{
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = services[k].name || k;
+    sSel.appendChild(opt);
+  });
+
+  Object.keys(countries).sort().forEach(k=>{
+    const opt = document.createElement('option');
+    opt.value = countries[k].iso || k;
+    opt.textContent = countries[k].text_en || countries[k].name || k;
+    cSel.appendChild(opt);
+  });
+
+  updatePrice();
+}
+
+async function updatePrice(){
+  const s = document.getElementById('serviceSelect').value;
+  const c = document.getElementById('countrySelect').value;
+  const priceBox = document.getElementById('priceBox');
+  if(!s){ priceBox.innerText = '—'; return; }
+  try{
+    const r = await fetch(API_ROOT + '/fetchOptions?service=' + encodeURIComponent(s) + '&country=' + encodeURIComponent(c));
+    const j = await r.json();
+    // server returns price if available in j.price
+    if(j.price != null) priceBox.innerText = j.price.toFixed(3) + ' $';
+    else priceBox.innerText = '—';
+  }catch(e){
+    priceBox.innerText = '—';
+  }
+}
+
+document.getElementById('serviceSelect').addEventListener('change', updatePrice);
+document.getElementById('countrySelect').addEventListener('change', updatePrice);
+
+document.getElementById('btnBuy').addEventListener('click', async ()=>{
+  const service = document.getElementById('serviceSelect').value;
+  const country = document.getElementById('countrySelect').value;
+  if(!service){ alert('Pick a service'); return; }
+  // ask server to create order
+  try{
+    const resp = await fetch(API_ROOT + '/orderNumber', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({service, country})
+    });
+    const body = await resp.json();
+    if(!resp.ok){
+      alert('Order failed: ' + (body.error || JSON.stringify(body)));
+      return;
+    }
+    // Example server response contains orderId, number, price, expires_at (optional)
+    const o = {
+      localId: 'o_' + Date.now() + '_' + Math.floor(Math.random()*999),
+      orderId: body.id || body.order_id || body.activationId || body.id_activation || body.id_activation,
+      phone: body.number || body.phone || body.phone_number || (body.phone && body.phone.number) || 'unknown',
+      price: parseFloat(body.price || body.cost || body.total) || 0,
+      service: service,
+      country: country,
+      status: 'PENDING',
+      createdAt: Date.now(),
+      expiresInSec: 15*60 // 15 minutes
+    };
+
+    // Deduct price from demo balance (in production do server-side)
+    if(balance < o.price){
+      alert('Insufficient balance (demo). Add funds in localStorage or server wallet.');
+      return;
+    }
+    balance -= o.price;
+    document.getElementById('balance').innerText = balance.toFixed(2);
+
+    // push to local active orders and start timer
+    orders.push(o);
+    saveState();
+    renderOrders();
+    startOrderTimer(o.localId);
+
+    alert('Order placed — check the Active Orders list. Order id: ' + o.orderId);
+  }catch(e){
+    console.error(e);
+    alert('Failed to place order: ' + e);
+  }
+});
+
+function renderOrders(){
+  const root = document.getElementById('ordersList');
+  root.innerHTML = '';
+  orders.forEach(o=>{
+    const el = document.createElement('div');
+    el.className = 'order';
+    const left = document.createElement('div');
+    left.innerHTML = `<div><strong>${o.phone}</strong> <span class="small">[${o.service}/${o.country}]</span></div>
+                      <div class="small">orderId: ${o.orderId || '—'}</div>`;
+    const right = document.createElement('div');
+    right.style.textAlign='right';
+    const timer = document.createElement('div');
+    timer.id = 'timer_' + o.localId;
+    timer.className = 'small';
+    const status = document.createElement('div');
+    status.id = 'status_' + o.localId;
+    status.className = 'small';
+    status.innerText = o.status;
+    const btnBox = document.createElement('div');
+    btnBox.style.marginTop='6px';
+    const checkBtn = document.createElement('button');
+    checkBtn.innerText='Check SMS';
+    checkBtn.onclick = ()=>checkSms(o.localId);
+    const cancelBtn = document.createElement('button');
+    cancelBtn.innerText='Cancel';
+    cancelBtn.style.marginLeft='6px';
+    cancelBtn.onclick = ()=>cancelOrderLocal(o.localId);
+    btnBox.appendChild(checkBtn); btnBox.appendChild(cancelBtn);
+
+    right.appendChild(timer); right.appendChild(status); right.appendChild(btnBox);
+
+    el.appendChild(left); el.appendChild(right);
+    root.appendChild(el);
+  });
+}
+
+function startOrderTimer(localId){
+  const ord = orders.find(x=>x.localId === localId);
+  if(!ord) return;
+  ord._startedAt = Date.now();
+  ord._expiresAt = Date.now() + (ord.expiresInSec * 1000);
+  saveState();
+  // update UI every second
+  function tick(){
+    const now = Date.now();
+    const remaining = Math.max(0, Math.floor((ord._expiresAt - now)/1000));
+    const timerEl = document.getElementById('timer_' + ord.localId);
+    const statusEl = document.getElementById('status_' + ord.localId);
+    if(timerEl) timerEl.innerText = 'Time left: ' + formatSec(remaining);
+    if(statusEl) statusEl.innerText = ord.status;
+    if(remaining <= 0){
+      // expired -> cancel via server
+      if(ord.status === 'PENDING' || ord.status === 'WAIT_CODE'){
+        callCancel(ord).then(res=>{
+          ord.status = 'CANCELED';
+          saveState();
+          renderOrders();
+        }).catch(e=>{
+          console.error('cancel failed', e);
+          ord.status = 'CANCEL_FAILED';
+          saveState();
+          renderOrders();
+        });
+      }
+      return; // stop ticking
+    }
+    setTimeout(tick, 1000);
+  }
+  tick();
+}
+
+async function callCancel(ord){
+  const resp = await fetch(API_ROOT + '/cancelOrder', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id: ord.orderId})
+  });
+  if(!resp.ok) throw new Error('cancel failed ' + resp.status);
+  return resp.json();
+}
+
+async function cancelOrderLocal(localId){
+  const idx = orders.findIndex(x=>x.localId === localId);
+  if(idx===-1) return;
+  const ord = orders[idx];
+  // call server cancel
+  try{
+    await callCancel(ord);
+    ord.status = 'CANCELED';
+    saveState();
+    renderOrders();
+  }catch(e){
+    alert('Cancel failed: ' + e);
+  }
+}
+
+async function checkSms(localId){
+  const ord = orders.find(x=>x.localId === localId);
+  if(!ord) return;
+  try{
+    const resp = await fetch(API_ROOT + '/checkOrder?id=' + encodeURIComponent(ord.orderId));
+    const j = await resp.json();
+    // Example j might include sms array or status
+    if(j && j.sms && j.sms.length){
+      const last = j.sms[j.sms.length-1];
+      alert('Last SMS: ' + (last.text || JSON.stringify(last)));
+      ord.status = 'RECEIVED';
+      saveState();
+      renderOrders();
+    } else if(j && j.status){
+      ord.status = j.status;
+      saveState();
+      renderOrders();
+      alert('Status: ' + j.status);
+    } else {
+      alert('No SMS yet. Raw response: ' + JSON.stringify(j));
+    }
+  }catch(e){
+    console.error(e);
+    alert('Check failed: ' + e);
+  }
+}
+
+// small helper
+function formatSec(s){
+  const m = Math.floor(s/60); const r = s%60;
+  return `${m}m ${r}s`;
+}
+
+// init
+(async ()=>{
+  await fetchOptions();
+  // restore timers for existing orders
+  renderOrders();
+  orders.forEach(o=>{
+    // if still not finished and not canceled, start timer
+    if((o.status === 'PENDING' || o.status === 'WAIT_CODE') && (!o._expiresAt || Date.now() < o._expiresAt)){
+      // if _expiresAt missing, compute using createdAt + 15 minutes
+      if(!o._expiresAt){
+        o._expiresAt = (o.createdAt || Date.now()) + (15*60*1000);
+      }
+      startOrderTimer(o.localId);
+    }
+  });
+})();
+</script>
+</body>
+</html>
